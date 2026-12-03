@@ -1,6 +1,6 @@
 {
-  "meeting_information_last_checked": "2026-10-21",
-  "latest_meeting_indexed": "2026-10-20",
+  "meeting_information_last_checked": "2026-12-03",
+  "latest_meeting_indexed": "2026-11-23",
   "latest_verified_outcome": null,
   "known_gaps": [
     "Caption transcripts are pending for 39 indexed meetings with posted videos (2026-01-16 through 2026-10-20): the entries link to the source videos, and transcripts are fetched with tools/fetch_transcripts.py (YouTube bot-gates GitHub Actions IP addresses, so collection runs from a local connection). One further entry (Board of Adjustment, 2026-06-18) has no caption track on its source video.",
