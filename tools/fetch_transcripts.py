@@ -272,6 +272,12 @@ def ia_cochwy_docs() -> list[dict]:
     return _IA_DOCS
 
 
+def srt_to_vtt(text: str) -> str:
+    """Convert SubRip to WebVTT: header, and 00:00:01,000 -> 00:00:01.000."""
+    body = re.sub(r"(\d{2}:\d{2}:\d{2}),(\d{3})", r"\1.\2", text.replace("\r\n", "\n"))
+    return "WEBVTT\n\n" + body.lstrip("\ufeff")
+
+
 def ia_download_captions(youtube_id: str) -> tuple[Path, str] | None:
     """Download the YouTube caption track that the Internet Archive keeps
     for youtube_id. Archive.org is not bot-gated the way YouTube is from
@@ -292,21 +298,32 @@ def ia_download_captions(youtube_id: str) -> tuple[Path, str] | None:
             if youtube_id not in ident and md.get("youtube-id") != youtube_id:
                 continue
             names = [f["name"] for f in meta.get("files", [])]
-            vtts = [n for n in names if n.endswith(".en.vtt")]
-            if not vtts:
-                print(f"  archive.org item {ident} has no .en.vtt", file=sys.stderr)
+            # Preference: creator .en.vtt, any other English .vtt, then the
+            # auto-generated .en.asr.srt / English .srt (converted to WebVTT).
+            ordered = (
+                [n for n in names if n.endswith(".en.vtt")]
+                + [n for n in names if n.endswith(".vtt") and ".en" in n and not n.endswith(".en.vtt")]
+                + [n for n in names if n.endswith(".en.asr.srt")]
+                + [n for n in names if n.endswith(".srt") and ".en" in n and not n.endswith(".en.asr.srt")]
+            )
+            if not ordered:
+                print(f"  archive.org item {ident} has no English caption file", file=sys.stderr)
                 continue
-            url = f"{IA_API}/download/{urllib.parse.quote(ident)}/{urllib.parse.quote(vtts[0])}"
+            chosen = ordered[0]
+            url = f"{IA_API}/download/{urllib.parse.quote(ident)}/{urllib.parse.quote(chosen)}"
             req = urllib.request.Request(url, headers={"User-Agent": IA_UA})
             with urllib.request.urlopen(req, timeout=180) as resp:
                 data_bytes = resp.read()
+            if chosen.endswith(".srt"):
+                data_bytes = srt_to_vtt(data_bytes.decode("utf-8", "replace")).encode("utf-8")
             if len(data_bytes.split()) < 50:
                 print(f"  archive.org caption for {ident} is near-empty; skipping", file=sys.stderr)
                 continue
             RAW.mkdir(parents=True, exist_ok=True)
             dest = RAW / f"{youtube_id}.en.vtt"
             dest.write_bytes(data_bytes)
-            return dest, f"English (YouTube captions via Internet Archive item {ident})"
+            kind = "auto-generated captions" if chosen.endswith(".srt") else "YouTube captions"
+            return dest, f"English ({kind} via Internet Archive item {ident}, file {chosen})"
     except Exception as error:  # fall through to YouTube
         print(f"  archive.org lookup failed for {youtube_id}: {str(error)[:200]}", file=sys.stderr)
     return None
