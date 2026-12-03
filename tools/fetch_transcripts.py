@@ -35,6 +35,8 @@ import os
 import re
 import subprocess
 import sys
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -246,6 +248,87 @@ def impersonate_available() -> bool:
         return False
 
 
+IA_API = "https://archive.org"
+IA_UA = "real-windy-city-transcripts/1.0 (+https://github.com/therealwindycity/The-Real-Windy-City-)"
+_IA_DOCS: list[dict] | None = None
+
+
+def _ia_json(url: str) -> dict:
+    req = urllib.request.Request(url, headers={"User-Agent": IA_UA})
+    with urllib.request.urlopen(req, timeout=90) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def ia_cochwy_docs() -> list[dict]:
+    """Every item in the Internet Archive's "cochwy" collection: the City of
+    Cheyenne's YouTube uploads re-hosted on archive.org with their caption
+    files. Fetched once per run."""
+    global _IA_DOCS
+    if _IA_DOCS is None:
+        params = [("q", "identifier:cochwy-*"), ("fl[]", "identifier"),
+                  ("rows", "2000"), ("output", "json")]
+        data = _ia_json(IA_API + "/advancedsearch.php?" + urllib.parse.urlencode(params))
+        _IA_DOCS = data.get("response", {}).get("docs", [])
+    return _IA_DOCS
+
+
+def srt_to_vtt(text: str) -> str:
+    """Convert SubRip to WebVTT: header, and 00:00:01,000 -> 00:00:01.000."""
+    body = re.sub(r"(\d{2}:\d{2}:\d{2}),(\d{3})", r"\1.\2", text.replace("\r\n", "\n"))
+    return "WEBVTT\n\n" + body.lstrip("\ufeff")
+
+
+def ia_download_captions(youtube_id: str) -> tuple[Path, str] | None:
+    """Download the YouTube caption track that the Internet Archive keeps
+    for youtube_id. Archive.org is not bot-gated the way YouTube is from
+    GitHub Actions runners, so this is tried first. Creator-provided .en.vtt
+    is preferred; the identifier is recorded in the transcript header label."""
+    try:
+        candidates = [d["identifier"] for d in ia_cochwy_docs()
+                      if d["identifier"].endswith("-" + youtube_id)]
+        if not candidates:
+            # Older items carry the YouTube id only in metadata, not the name.
+            params = [("q", f'identifier:cochwy-* AND "{youtube_id}"'),
+                      ("fl[]", "identifier"), ("rows", "5"), ("output", "json")]
+            data = _ia_json(IA_API + "/advancedsearch.php?" + urllib.parse.urlencode(params))
+            candidates = [d["identifier"] for d in data.get("response", {}).get("docs", [])]
+        for ident in candidates:
+            meta = _ia_json(f"{IA_API}/metadata/{urllib.parse.quote(ident)}")
+            md = meta.get("metadata", {})
+            if youtube_id not in ident and md.get("youtube-id") != youtube_id:
+                continue
+            names = [f["name"] for f in meta.get("files", [])]
+            # Preference: creator .en.vtt, any other English .vtt, then the
+            # auto-generated .en.asr.srt / English .srt (converted to WebVTT).
+            ordered = (
+                [n for n in names if n.endswith(".en.vtt")]
+                + [n for n in names if n.endswith(".vtt") and ".en" in n and not n.endswith(".en.vtt")]
+                + [n for n in names if n.endswith(".en.asr.srt")]
+                + [n for n in names if n.endswith(".srt") and ".en" in n and not n.endswith(".en.asr.srt")]
+            )
+            if not ordered:
+                print(f"  archive.org item {ident} has no English caption file", file=sys.stderr)
+                continue
+            chosen = ordered[0]
+            url = f"{IA_API}/download/{urllib.parse.quote(ident)}/{urllib.parse.quote(chosen)}"
+            req = urllib.request.Request(url, headers={"User-Agent": IA_UA})
+            with urllib.request.urlopen(req, timeout=180) as resp:
+                data_bytes = resp.read()
+            if chosen.endswith(".srt"):
+                data_bytes = srt_to_vtt(data_bytes.decode("utf-8", "replace")).encode("utf-8")
+            if len(data_bytes.split()) < 50:
+                print(f"  archive.org caption for {ident} is near-empty; skipping", file=sys.stderr)
+                continue
+            RAW.mkdir(parents=True, exist_ok=True)
+            dest = RAW / f"{youtube_id}.en.vtt"
+            dest.write_bytes(data_bytes)
+            kind = "auto-generated captions" if chosen.endswith(".srt") else "YouTube captions"
+            return dest, f"English ({kind} via Internet Archive item {ident}, file {chosen})"
+    except Exception as error:  # fall through to YouTube
+        print(f"  archive.org lookup failed for {youtube_id}: {str(error)[:200]}", file=sys.stderr)
+    return None
+
+
 def download_captions(
     youtube_id: str,
     granicus_clip_id: int | None = None,
@@ -268,6 +351,10 @@ def download_captions(
     can only be tried from a network Granicus accepts. Whether Cheyenne
     clips carry caption tracks at all is unknown; YouTube stays primary.
     """
+    if os.environ.get("SKIP_ARCHIVE_ORG") != "1":
+        got = ia_download_captions(youtube_id)
+        if got:
+            return got
     url = f"https://www.youtube.com/watch?v={youtube_id}"
     out = str(RAW / f"{youtube_id}.%(ext)s")
     expected = RAW / f"{youtube_id}.en.vtt"
