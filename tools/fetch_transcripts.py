@@ -431,6 +431,10 @@ def fetch_pending(only: set[str] | None, dry_run: bool) -> int:
 
     print(f"{len(pending)} pending transcript(s)")
     failures: list[str] = []
+    # Failures that are not "no captions anywhere yet" misses: a caption
+    # file was downloaded but could not be processed. Only these count as
+    # hard errors for the exit code (see the total-failure branch below).
+    hard_failures = 0
     changed = False
     for entry in pending:
         youtube_id = entry["youtube_id"]
@@ -460,6 +464,7 @@ def fetch_pending(only: set[str] | None, dry_run: bool) -> int:
             )
         except Exception as error:  # keep the VTT; report and move on
             failures.append(label)
+            hard_failures += 1
             print(f"  FAILED to convert {label}: {error}", file=sys.stderr)
             continue
         rel = target_file(entry)
@@ -479,10 +484,23 @@ def fetch_pending(only: set[str] | None, dry_run: bool) -> int:
         print(f"\n{len(failures)} failure(s):", file=sys.stderr)
         for failure in failures:
             print(f"  - {failure}", file=sys.stderr)
-    # Partial success still exits 0 so the workflow commits what landed;
-    # total failure (nothing fetched) is a hard error.
+    # Partial success still exits 0 so the workflow commits what landed.
+    # Total failure is a hard error only when a hard failure occurred.
+    # Changed 2026-12-06: if every pending video simply has no captions
+    # from any source yet -- the routine case while the pending set sits
+    # inside the Internet Archive mirror lag (IA re-hosts captions 2-6
+    # days after YouTube, and the yt-dlp fallback is bot-gated from
+    # runner IPs) -- the run is success-with-skips, not an error: the
+    # meetings stay pending and the next daily run retries them.
     if pending and not dry_run and len(failures) == len(pending):
-        return 1
+        if hard_failures:
+            return 1
+        print(
+            "all pending transcripts are awaiting a caption source "
+            "(none available from any source yet); leaving them pending "
+            "for the next run"
+        )
+        return 0
     return 0
 
 
