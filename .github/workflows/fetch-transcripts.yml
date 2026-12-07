@@ -10,6 +10,8 @@ name: Fetch meeting transcripts
 # Dispatch it on the branch that should receive the transcript commit.
 
 on:
+  schedule:
+    - cron:  "0 14 * * *"
   workflow_dispatch:
     inputs:
       only:
